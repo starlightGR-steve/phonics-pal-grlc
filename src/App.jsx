@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Volume2, Settings, X, Mic, Play, Square, Trash2, Zap, GraduationCap, LayoutGrid, Layers, ChevronLeft, ChevronRight, ChevronDown, Wand2, Loader2, Lock } from 'lucide-react';
+import { Volume2, VolumeX, Settings, X, Mic, Play, Square, Trash2, Zap, GraduationCap, LayoutGrid, Layers, ChevronLeft, ChevronRight, ChevronDown, Wand2, Loader2, Lock } from 'lucide-react';
 import { uploadAudioToFirebase, getAudioURLFromFirebase, deleteAudioFromFirebase, listAllAudioFiles } from './firebaseStorage';
 import KidButton from './KidButton.jsx';
+import logo from './logo.svg?inline';
 
 // --- DATA CONSTANTS ---
 const PHONIC_DATA = [
@@ -307,6 +308,8 @@ const App = () => {
   const currentAudioRef = useRef(null);
   const [audioLoading, setAudioLoading] = useState(true); // true until Firebase recordings are loaded
   const audioLoadingRef = useRef(true); // ref version so playAudioGeneric can read without re-render
+  const [soundOn, setSoundOn] = useState(true);
+  const soundOnRef = useRef(true); // ref version so delayed playback sees the latest setting
   const acceptFrom = useRef(0); // ignore stray taps until this time, after a pop-up opens or closes
   const pendingPlayRef = useRef(null); // { id, voiceOver } queued while loading
 
@@ -573,6 +576,15 @@ const App = () => {
     setIsPlaying(null);
   }, []);
 
+  const toggleSound = () => {
+    soundOnRef.current = !soundOnRef.current;
+    setSoundOn(soundOnRef.current);
+    if (!soundOnRef.current) {
+      pendingPlayRef.current = null;
+      stopAllAudio();
+    }
+  };
+
   // -- Playback Logic --
   const handleCardClick = (item) => {
     if (performance.now() < acceptFrom.current) return;
@@ -591,6 +603,8 @@ const App = () => {
 
   // Generic Player (Handles both Main Card and "Why" sections)
   const playAudioGeneric = useCallback(async (targetId, textFallback) => {
+    if (!soundOnRef.current) return;
+
     // If Firebase recordings haven't loaded yet, queue this request and wait
     if (audioLoadingRef.current) {
       // Play silence now, inside the tap, so iOS will let this element play the real sound later
@@ -626,6 +640,7 @@ const App = () => {
         // Try to fetch a fresh URL
         try {
           const freshUrl = await getAudioURLFromFirebase(targetId);
+          if (!soundOnRef.current) return; // turned off while waiting
           if (freshUrl) {
             setCustomRecordings(prev => ({ ...prev, [targetId]: freshUrl }));
             // Reuse the same element — it was started inside the tap, so iOS allows the retry
@@ -872,10 +887,8 @@ const App = () => {
       {/* --- Header --- */}
       <header className="bg-white border-b border-slate-200 z-20 shadow-sm shrink-0">
         <div className="max-w-7xl mx-auto px-4 py-3 flex justify-between items-center">
-          <div className="flex items-center gap-3">
-            <div className="bg-ps-blue p-2 rounded-lg shadow-md">
-              <Volume2 className="w-6 h-6 text-white" />
-            </div>
+          <div className="flex items-center gap-2 sm:gap-3">
+            <img src={logo} alt="" className="w-10 h-10 shrink-0" />
             <div>
               <h1 className="text-xl font-bold text-slate-900 leading-tight hidden sm:block">Phonics Pal</h1>
               <h1 className="text-xl font-bold text-slate-900 leading-tight sm:hidden">Phonics</h1>
@@ -883,7 +896,7 @@ const App = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-1 sm:gap-4">
             {/* View Mode Toggle */}
             <div className="flex items-center bg-slate-100 rounded-lg p-1">
                 <button onClick={() => setViewMode('grid')} className={`p-2 rounded-md transition-all ${viewMode === 'grid' ? 'bg-white shadow-sm text-ps-blue' : 'text-slate-400 hover:text-slate-600'}`}>
@@ -894,9 +907,14 @@ const App = () => {
                 </button>
             </div>
 
-            <button onClick={() => setShowSettings(true)} className="p-2 hover:bg-slate-100 rounded-full">
-                <Settings className="w-6 h-6 text-slate-600" />
-            </button>
+            <div className="flex items-center">
+                <button onClick={toggleSound} aria-label="Sound" aria-pressed={soundOn} title={soundOn ? 'Sound on' : 'Sound off'} className="p-2.5 hover:bg-slate-100 rounded-full">
+                    {soundOn ? <Volume2 className="w-6 h-6 text-ps-blue" /> : <VolumeX className="w-6 h-6 text-ps-red" />}
+                </button>
+                <button onClick={() => setShowSettings(true)} className="p-2 hover:bg-slate-100 rounded-full">
+                    <Settings className="w-6 h-6 text-slate-600" />
+                </button>
+            </div>
           </div>
         </div>
 
