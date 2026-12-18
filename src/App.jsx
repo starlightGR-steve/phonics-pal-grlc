@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Volume2, Settings, X, Mic, Play, Square, Trash2, Zap, GraduationCap, LayoutGrid, Layers, ChevronLeft, ChevronRight, ChevronDown, Wand2, Loader2, Lock } from 'lucide-react';
 import { uploadAudioToFirebase, getAudioURLFromFirebase, deleteAudioFromFirebase, listAllAudioFiles } from './firebaseStorage';
+import KidButton from './KidButton.jsx';
 
 // --- DATA CONSTANTS ---
 const PHONIC_DATA = [
@@ -306,6 +307,7 @@ const App = () => {
   const currentAudioRef = useRef(null);
   const [audioLoading, setAudioLoading] = useState(true); // true until Firebase recordings are loaded
   const audioLoadingRef = useRef(true); // ref version so playAudioGeneric can read without re-render
+  const acceptFrom = useRef(0); // ignore stray taps until this time, after a pop-up opens or closes
   const pendingPlayRef = useRef(null); // { id, voiceOver } queued while loading
 
   // -- Check for Teacher Mode --
@@ -573,6 +575,8 @@ const App = () => {
 
   // -- Playback Logic --
   const handleCardClick = (item) => {
+    if (performance.now() < acceptFrom.current) return;
+    acceptFrom.current = performance.now() + 250;
     // If clicking the same card that's already open and playing, just stop the sound
     if (activeCard?.id === item.id && isPlaying === item.id) {
       stopAllAudio();
@@ -668,6 +672,8 @@ const App = () => {
   }, [rate, pitch, voices, selectedVoiceIndex, customRecordings]);
 
   const closeCard = () => {
+    if (performance.now() < acceptFrom.current) return;
+    acceptFrom.current = performance.now() + 250;
     stopAllAudio();
     setActiveCard(null);
     if (recordingActiveId) stopRecording();
@@ -784,9 +790,9 @@ const App = () => {
         {/* Visual Anchor Area */}
         <div className="flex flex-col items-center justify-center gap-4 mb-6">
             {/* Prominent Image */}
-            <div className="text-[10rem] leading-none filter drop-shadow-sm select-none transition-transform hover:scale-105 cursor-pointer" onClick={() => playAudioGeneric(card.id, card.voiceOver)}>
+            <KidButton as="div" on="up" style={{ touchAction: 'pan-y' }} className="text-[10rem] leading-none filter drop-shadow-sm select-none transition-transform hover:scale-105 cursor-pointer" onPress={() => playAudioGeneric(card.id, card.voiceOver)}>
                 {card.image}
-            </div>
+            </KidButton>
 
             {/* Big Letter */}
             <div className={`text-8xl font-bold tracking-tighter leading-none ${letterColorClass(card.type)}`}>
@@ -810,8 +816,10 @@ const App = () => {
             {card.why && (
                 <div className="bg-blue-light/40 rounded-xl border border-blue-light overflow-hidden relative group">
                     {/* Text / Play Area */}
-                    <button 
-                        onClick={() => playAudioGeneric(whyId, card.why)}
+                    <KidButton
+                        on="up"
+                        style={{ touchAction: 'pan-y' }} // the card scrolls
+                        onPress={() => playAudioGeneric(whyId, card.why)}
                         className="w-full text-left p-4 hover:bg-blue-light/60 transition-colors"
                     >
                         <div className="flex items-center gap-2 text-ps-blue font-bold text-sm mb-1">
@@ -819,7 +827,7 @@ const App = () => {
                             {isPlaying === whyId ? <Volume2 className="w-3 h-3 animate-pulse" /> : <Play className="w-3 h-3 opacity-50" />}
                         </div>
                         <p className="text-slate-800">{card.why}</p>
-                    </button>
+                    </KidButton>
 
                     {/* Why Toolbar - ONLY SHOW IF ADMIN */}
                     {isAdmin && (
@@ -898,14 +906,16 @@ const App = () => {
       <div className="w-full flex flex-col items-center px-4 py-2 md:py-3 shrink-0">
         <div className="flex items-center justify-center gap-3 sm:gap-4">
           {viewMode === 'stack' && filteredData.length > 0 && (
-            <button
-              onClick={handlePrev}
+            <KidButton
+              on="up"
+              bounceMs={300}
+              onPress={handlePrev}
               disabled={stackIndex === 0}
               aria-label="Previous card"
-              className="p-3 rounded-full bg-ps-blue text-white shadow-lg disabled:opacity-50 disabled:cursor-not-allowed hover:scale-105 active:scale-95 transition-all shrink-0"
+              className="p-3 rounded-full bg-ps-blue text-white shadow-lg aria-disabled:opacity-50 aria-disabled:cursor-not-allowed hover:scale-105 active:scale-95 transition-all shrink-0"
             >
               <ChevronLeft className="w-6 h-6" />
-            </button>
+            </KidButton>
           )}
           <div className="relative">
           {/* Main Category Button */}
@@ -973,14 +983,16 @@ const App = () => {
           </div>
         </div>
           {viewMode === 'stack' && filteredData.length > 0 && (
-            <button
-              onClick={handleNext}
+            <KidButton
+              on="up"
+              bounceMs={300}
+              onPress={handleNext}
               disabled={stackIndex === filteredData.length - 1}
               aria-label="Next card"
-              className="p-3 rounded-full bg-ps-blue text-white shadow-lg disabled:opacity-50 disabled:cursor-not-allowed hover:scale-105 active:scale-95 transition-all shrink-0"
+              className="p-3 rounded-full bg-ps-blue text-white shadow-lg aria-disabled:opacity-50 aria-disabled:cursor-not-allowed hover:scale-105 active:scale-95 transition-all shrink-0"
             >
               <ChevronRight className="w-6 h-6" />
-            </button>
+            </KidButton>
           )}
         </div>
         {viewMode === 'stack' && filteredData.length > 0 && (
@@ -1056,12 +1068,13 @@ const App = () => {
                     </div>
 
                     <div className="p-3 md:p-4 border-t border-slate-100 bg-slate-50 flex justify-center gap-4 shrink-0 rounded-b-3xl">
-                        <button
-                            onClick={() => playAudioGeneric(filteredData[stackIndex].id, filteredData[stackIndex].voiceOver)}
+                        <KidButton
+                            on="up"
+                            onPress={() => playAudioGeneric(filteredData[stackIndex].id, filteredData[stackIndex].voiceOver)}
                             className={`flex items-center gap-2 px-8 py-3 rounded-full font-bold shadow-lg hover:scale-105 transition-all active:scale-95 ${isAdmin && customRecordings[filteredData[stackIndex].id] ? 'bg-amber-500 text-white shadow-amber-200' : 'bg-ps-blue text-white'}`}
                         >
                             {audioLoading ? <><Loader2 className="w-5 h-5 animate-spin" /> Loading Audio...</> : isPlaying === filteredData[stackIndex].id ? <><Volume2 className="w-5 h-5 animate-pulse" /> Playing...</> : <><Play className="w-5 h-5" /> Play Sound</>}
-                        </button>
+                        </KidButton>
                     </div>
                 </div>
 
@@ -1082,12 +1095,13 @@ const App = () => {
                 {renderCardContent(activeCard)}
             </div>
             <div className="p-4 border-t border-slate-100 bg-slate-50 flex justify-center gap-4">
-              <button
-                onClick={() => playAudioGeneric(activeCard.id, activeCard.voiceOver)}
+              <KidButton
+                on="up"
+                onPress={() => playAudioGeneric(activeCard.id, activeCard.voiceOver)}
                 className={`flex items-center gap-2 px-8 py-3 rounded-full font-bold shadow-lg hover:scale-105 transition-all active:scale-95 ${isAdmin && customRecordings[activeCard.id] ? 'bg-amber-500 text-white shadow-amber-200' : 'bg-ps-blue text-white'}`}
               >
                 {audioLoading ? <><Loader2 className="w-5 h-5 animate-spin" /> Loading Audio...</> : isPlaying === activeCard.id ? <><Volume2 className="w-5 h-5 animate-pulse" /> Playing...</> : <><Play className="w-5 h-5" /> {isAdmin && customRecordings[activeCard.id] ? 'Play Custom' : 'Play Sound'}</>}
-              </button>
+              </KidButton>
             </div>
           </div>
         </div>
