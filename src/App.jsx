@@ -281,6 +281,13 @@ const CATEGORY_STYLES = {
 };
 const letterColorClass = (type) => CATEGORY_STYLES[categoryOf(type)].text;
 
+const VIEWS = [
+  { id: 'stack', label: 'Cards', Icon: Layers },
+  { id: 'grid', label: 'Grid', Icon: LayoutGrid },
+];
+const FOCUS = 'focus-visible:outline-[6px] focus-visible:outline-ps-orange';
+const HEADER_BUTTON = `w-11 h-11 shrink-0 flex items-center justify-center rounded-[10px] bg-ps-border text-ps-text hover:bg-white transition-colors ${FOCUS}`;
+
 const App = () => {
   // -- State --
   const [isPlaying, setIsPlaying] = useState(null);
@@ -311,7 +318,7 @@ const App = () => {
   const [soundOn, setSoundOn] = useState(true);
   const soundOnRef = useRef(true); // ref version so delayed playback sees the latest setting
   const acceptFrom = useRef(0); // ignore stray taps until this time, after a pop-up opens or closes
-  const pendingPlayRef = useRef(null); // { id, voiceOver } queued while loading
+  const pendingPlayRef = useRef(null); // { id, audio } queued while loading
 
   // -- Check for Teacher Mode --
   useEffect(() => {
@@ -333,6 +340,42 @@ const App = () => {
     if (window.speechSynthesis.onvoiceschanged !== undefined) {
       window.speechSynthesis.onvoiceschanged = loadVoices;
     }
+  }, []);
+
+  // Plays a sound that was tapped while recordings were loading, unless it's since been replaced or stopped.
+  // Reuses the element unlocked during the tap — a fresh Audio() here is blocked on iOS.
+  const playQueued = useCallback((queued, url) => {
+    if (pendingPlayRef.current !== queued) return;
+    pendingPlayRef.current = null;
+    const { id, audio } = queued;
+    const done = () => {
+      if (currentAudioRef.current !== audio) return;
+      setIsPlaying(null);
+      currentAudioRef.current = null;
+    };
+    audio.src = url;
+    currentAudioRef.current = audio;
+    setIsPlaying(id);
+    audio.onended = done;
+    audio.play().catch((e) => {
+      console.error("❌ Queued play failed for", id, e);
+      done();
+    });
+  }, []);
+
+  // Safari may not count a tap until the finger has lifted (touchend/click), which is after our
+  // buttons act. If it refused to start the sound, start it again here, still inside the same tap.
+  useEffect(() => {
+    const startRefusedSound = () => {
+      const audio = pendingPlayRef.current?.audio || currentAudioRef.current;
+      if (audio && audio.paused && !audio.ended) audio.play().catch(() => {});
+    };
+    window.addEventListener('touchend', startRefusedSound);
+    window.addEventListener('click', startRefusedSound);
+    return () => {
+      window.removeEventListener('touchend', startRefusedSound);
+      window.removeEventListener('click', startRefusedSound);
+    };
   }, []);
 
   // -- Init Custom Audio from Firebase --
@@ -360,30 +403,16 @@ const App = () => {
         audioLoadingRef.current = false;
         setAudioLoading(false);
 
-        // Fire any queued play using `recordings` directly — avoids stale React state closure
-        if (pendingPlayRef.current) {
-          const { id, audio: unlockedAudio } = pendingPlayRef.current;
-          pendingPlayRef.current = null;
-          if (recordings[id]) {
-            if (currentAudioRef.current) {
-              currentAudioRef.current.pause();
-              currentAudioRef.current = null;
-            }
-            window.speechSynthesis.cancel();
-            // Reuse the element unlocked during the tap — a fresh Audio() here is blocked on iOS
-            const audio = unlockedAudio || new Audio();
-            audio.src = recordings[id];
-            currentAudioRef.current = audio;
-            setIsPlaying(id);
-            audio.onended = () => { setIsPlaying(null); currentAudioRef.current = null; };
-            audio.play().catch(() => { setIsPlaying(null); currentAudioRef.current = null; });
-          }
-          // No recording for this card → user can tap Play Sound for TTS
+        // Use `recordings` directly — avoids stale React state closure
+        const queued = pendingPlayRef.current;
+        if (queued) {
+          if (recordings[queued.id]) playQueued(queued, recordings[queued.id]);
+          else pendingPlayRef.current = null; // No recording → user can tap Play Sound for TTS
         }
       }
     };
     loadCustomAudio();
-  }, []);
+  }, [playQueued]);
 
   // -- Refresh URLs every 6 hours to prevent token expiry --
   useEffect(() => {
@@ -517,7 +546,9 @@ const App = () => {
       };
 
       mediaRecorderRef.current.onstop = async () => {
-        const blob = new Blob(chunksRef.current, { type: 'audio/webm' });
+        // Safari records MP4, Chrome records WebM. Label it as what it is: Safari won't play a mislabeled file.
+        const type = mediaRecorderRef.current.mimeType.split(';')[0] || 'audio/webm';
+        const blob = new Blob(chunksRef.current, { type });
 
         // Upload to Firebase Storage
         try {
@@ -568,6 +599,7 @@ const App = () => {
 
   // -- Stop all audio (centralized helper) --
   const stopAllAudio = useCallback(() => {
+    pendingPlayRef.current = null;
     if (currentAudioRef.current) {
       currentAudioRef.current.pause();
       currentAudioRef.current = null;
@@ -580,7 +612,6 @@ const App = () => {
     soundOnRef.current = !soundOnRef.current;
     setSoundOn(soundOnRef.current);
     if (!soundOnRef.current) {
-      pendingPlayRef.current = null;
       stopAllAudio();
     }
   };
@@ -610,7 +641,10 @@ const App = () => {
       // Play silence now, inside the tap, so iOS will let this element play the real sound later
       const unlockedAudio = new Audio(SILENT_WAV_URL);
       unlockedAudio.play().catch(() => {});
-      pendingPlayRef.current = { id: targetId, voiceOver: textFallback, audio: unlockedAudio };
+      const queued = { id: targetId, audio: unlockedAudio };
+      pendingPlayRef.current = queued;
+      // Get just this card's recording now instead of waiting for all of them
+      getAudioURLFromFirebase(targetId).then((url) => { if (url) playQueued(queued, url); }).catch(() => {});
       console.log("⏳ Recordings still loading — queued play for", targetId);
       return;
     }
@@ -634,6 +668,17 @@ const App = () => {
       };
 
       audio.play().catch(async (e) => {
+        if (currentAudioRef.current !== audio) return; // stopped or replaced
+        if (e.name === 'NotAllowedError') {
+          // Not a bad URL: Safari refused this moment. startRefusedSound may already have it going.
+          console.warn("⚠️ Browser refused to start", targetId, e);
+          setTimeout(() => {
+            if (currentAudioRef.current !== audio || !audio.paused) return;
+            currentAudioRef.current = null;
+            setIsPlaying(null);
+          }, 1000);
+          return;
+        }
         console.warn("⚠️ Audio URL failed, refreshing URL for", targetId, e);
         currentAudioRef.current = null;
 
@@ -684,7 +729,7 @@ const App = () => {
     } else {
         setIsPlaying(null);
     }
-  }, [rate, pitch, voices, selectedVoiceIndex, customRecordings]);
+  }, [rate, pitch, voices, selectedVoiceIndex, customRecordings, playQueued]);
 
   const closeCard = () => {
     if (performance.now() < acceptFrom.current) return;
@@ -882,47 +927,41 @@ const App = () => {
   )};
 
   return (
-    <div className="h-screen bg-slate-50 font-sans text-slate-800 selection:bg-blue-light overflow-hidden flex flex-col">
+    <div className="h-screen supports-[height:100dvh]:h-dvh bg-slate-50 font-sans text-slate-800 selection:bg-blue-light overflow-hidden flex flex-col">
 
       {/* --- Header --- */}
-      <header className="bg-white border-b border-slate-200 z-20 shadow-sm shrink-0">
-        <div className="max-w-7xl mx-auto px-4 py-3 flex justify-between items-center">
-          <div className="flex items-center gap-2 sm:gap-3">
-            <img src={logo} alt="" className="w-10 h-10 shrink-0" />
-            <div>
-              <h1 className="text-xl font-bold text-slate-900 leading-tight hidden sm:block">Phonics Pal</h1>
-              <h1 className="text-xl font-bold text-slate-900 leading-tight sm:hidden">Phonics</h1>
-              <p className="text-xs text-slate-500 font-medium">Master Flashcards ({PHONIC_DATA.length})</p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1 sm:gap-4">
-            {/* View Mode Toggle */}
-            <div className="flex items-center bg-slate-100 rounded-lg p-1">
-                <button onClick={() => setViewMode('grid')} className={`p-2 rounded-md transition-all ${viewMode === 'grid' ? 'bg-white shadow-sm text-ps-blue' : 'text-slate-400 hover:text-slate-600'}`}>
-                    <LayoutGrid className="w-5 h-5" />
-                </button>
-                <button onClick={() => setViewMode('stack')} className={`p-2 rounded-md transition-all ${viewMode === 'stack' ? 'bg-white shadow-sm text-ps-blue' : 'text-slate-400 hover:text-slate-600'}`}>
-                    <Layers className="w-5 h-5" />
-                </button>
-            </div>
-
-            <div className="flex items-center">
-                <button onClick={toggleSound} aria-label="Sound" aria-pressed={soundOn} title={soundOn ? 'Sound on' : 'Sound off'} className="p-2.5 hover:bg-slate-100 rounded-full">
-                    {soundOn ? <Volume2 className="w-6 h-6 text-ps-blue" /> : <VolumeX className="w-6 h-6 text-ps-red" />}
-                </button>
-                <button onClick={() => setShowSettings(true)} className="p-2 hover:bg-slate-100 rounded-full">
-                    <Settings className="w-6 h-6 text-slate-600" />
-                </button>
-            </div>
+      <header className="bg-teal-light border-b-4 border-header-bg z-20 shrink-0">
+        <div className="max-w-7xl mx-auto px-4 py-2 flex items-center gap-3">
+          <img src={logo} alt="" className="w-11 h-11 shrink-0" />
+          <h1 className="text-2xl sm:text-[28px] font-bold text-ps-dark-teal leading-tight whitespace-nowrap">Phonics Pal</h1>
+          <div className="ml-auto flex gap-2">
+            <button onClick={toggleSound} aria-label="Sound" aria-pressed={soundOn} title={soundOn ? 'Sound on' : 'Sound off'} className={HEADER_BUTTON}>
+              {soundOn ? <Volume2 className="w-6 h-6" /> : <VolumeX className="w-6 h-6 text-ps-red" />}
+            </button>
+            <button onClick={() => setShowSettings(true)} aria-label="Settings" title="Settings" className={HEADER_BUTTON}>
+              <Settings className="w-6 h-6" />
+            </button>
           </div>
         </div>
-
       </header>
 
-      {/* Categories Button & Expandable Menu + stack nav - Centered above cards */}
-      <div className="w-full flex flex-col items-center px-4 py-2 md:py-3 shrink-0">
-        <div className="flex items-center justify-center gap-3 sm:gap-4">
+      {/* View toggle, category menu with the card arrows, card count. On phones the menu gets its own row. */}
+      <div className="w-full max-w-7xl mx-auto grid grid-cols-[auto_1fr] md:grid-cols-[1fr_auto_1fr] items-center gap-x-4 gap-y-2 px-4 py-2 md:py-3 shrink-0">
+        {/* Gray tray with a raised white tab, like Lesson / My Turn in Math Lab */}
+        <div role="group" aria-label="View" className="justify-self-start flex gap-1 bg-ps-border rounded-[10px] p-1">
+          {VIEWS.map((view) => (
+            <button
+              key={view.id}
+              aria-pressed={viewMode === view.id}
+              onClick={() => setViewMode(view.id)}
+              className={`inline-flex items-center justify-center gap-1.5 min-h-11 px-3 lg:px-4 rounded-md font-bold whitespace-nowrap transition-colors ${FOCUS} ${viewMode === view.id ? 'bg-white text-ps-blue shadow-sm' : 'text-neutral hover:text-ps-blue'}`}
+            >
+              <view.Icon className="w-5 h-5" aria-hidden="true" />
+              {view.label}
+            </button>
+          ))}
+        </div>
+        <div className="row-start-2 col-span-2 md:row-start-1 md:col-start-2 md:col-span-1 flex items-center justify-center gap-3 sm:gap-4">
           {viewMode === 'stack' && filteredData.length > 0 && (
             <KidButton
               on="up"
@@ -1014,8 +1053,8 @@ const App = () => {
           )}
         </div>
         {viewMode === 'stack' && filteredData.length > 0 && (
-          <span className="mt-2 font-bold text-slate-400 text-sm tracking-widest uppercase">
-            Card {stackIndex + 1} of {filteredData.length}
+          <span className="justify-self-end md:col-start-3 md:row-start-1 font-bold text-neutral whitespace-nowrap">
+            <span className="max-[359px]:sr-only">Card </span>{stackIndex + 1} of {filteredData.length}
           </span>
         )}
       </div>
@@ -1051,11 +1090,11 @@ const App = () => {
       )}
 
       {/* --- Main Content Area --- */}
-      <main className="flex-1 max-w-7xl mx-auto px-4 py-4 w-full flex flex-col items-center overflow-hidden min-h-0">
+      <main className={`flex-1 px-4 py-4 w-full flex flex-col items-center min-h-0 ${viewMode === 'grid' ? 'overflow-y-auto [scrollbar-gutter:stable_both-edges]' : 'overflow-hidden'}`}>
         
         {/* GRID VIEW */}
         {viewMode === 'grid' && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7 gap-3 max-h-[70vh] overflow-y-auto w-full p-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7 gap-3 w-full max-w-[78rem]">
             {filteredData.map((item) => {
                 const style = CATEGORY_STYLES[categoryOf(item.type)];
                 const hasCustom = !!customRecordings[item.id];
