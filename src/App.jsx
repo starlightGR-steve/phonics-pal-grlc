@@ -1,7 +1,10 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Volume2, VolumeX, Settings, X, Mic, Play, Square, Trash2, Zap, GraduationCap, LayoutGrid, Layers, ChevronLeft, ChevronRight, ChevronDown, Wand2, Loader2, Lock } from 'lucide-react';
 import { uploadAudioToFirebase, getAudioURLFromFirebase, deleteAudioFromFirebase, listAllAudioFiles } from './firebaseStorage';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth } from './firebase';
 import KidButton from './KidButton.jsx';
+import RecorderSignIn from './RecorderSignIn.jsx';
 import logo from './logo.svg?inline';
 
 // --- DATA CONSTANTS ---
@@ -321,12 +324,17 @@ const App = () => {
   const pendingPlayRef = useRef(null); // { id, audio } queued while loading
 
   // -- Check for Teacher Mode --
+  // The recording address (VITE_RECORDING) and ?mode=teacher both open it, once a recorder signs in.
+  const wantsTeacher = import.meta.env.VITE_RECORDING === '1'
+    || new URLSearchParams(window.location.search).get('mode') === 'teacher';
+  const [authChecked, setAuthChecked] = useState(false);
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('mode') === 'teacher') {
-      setIsAdmin(true);
-    }
-  }, []);
+    if (!wantsTeacher) return;
+    return onAuthStateChanged(auth, (user) => {
+      setIsAdmin(!!user && !user.isAnonymous);
+      setAuthChecked(true);
+    });
+  }, [wantsTeacher]);
 
   // -- Init Voices --
   useEffect(() => {
@@ -925,6 +933,10 @@ const App = () => {
         </div>
     </>
   )};
+
+  if (wantsTeacher && !isAdmin) {
+    return authChecked ? <RecorderSignIn auth={auth} logo={logo} appName="Phonics Pal" /> : null;
+  }
 
   return (
     <div className="h-screen supports-[height:100dvh]:h-dvh bg-slate-50 font-sans text-slate-800 selection:bg-blue-light overflow-hidden flex flex-col">

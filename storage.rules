@@ -1,0 +1,23 @@
+rules_version = '2';
+
+// Firebase Storage rules for Phonics Pal (project phonicspal-tcb).
+// Everyone may play the recordings. Only a signed-in recorder may add, replace or delete one.
+// To add a recorder: create their email/password login in Firebase Authentication,
+// add their email (lower case) to the list below, and publish these rules.
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isRecorder() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'password'
+        && request.auth.token.email.lower() in [
+          // recorder emails go here
+        ];
+    }
+
+    match /audio/{fileName} {
+      allow read: if true;
+      allow write: if isRecorder()
+                   && (request.resource == null || request.resource.size < 10 * 1024 * 1024);
+    }
+  }
+}
